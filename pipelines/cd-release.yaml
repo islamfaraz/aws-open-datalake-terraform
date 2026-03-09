@@ -1,0 +1,195 @@
+# =============================================================================
+# CD Release Pipeline — AWS Environmental Data Lake (Terraform)
+# Downloads artifact from Azure Storage, runs terraform apply on AWS
+# State file on Azure Storage Account
+# =============================================================================
+
+trigger: none
+
+resources:
+  pipelines:
+    - pipeline: ciBuild
+      source: 'datalake-ci'
+      trigger:
+        branches:
+          include:
+            - main
+
+variables:
+  - name: azureServiceConnection
+    value: 'AzureServiceConnection'
+  - name: awsServiceConnection
+    value: 'AWSServiceConnection'
+  - name: artifactStorageAccount
+    value: 'stdatalakeartifacts'
+  - name: artifactContainer
+    value: 'tf-artifacts'
+  - name: tfStateStorageAccount
+    value: 'stterraformstate'
+  - name: tfStateContainer
+    value: 'tfstate'
+  - name: terraformVersion
+    value: '1.7.0'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+  # ──────────────────────────────────────────────
+  # Stage 1 — Deploy to DEV (AWS)
+  # ──────────────────────────────────────────────
+  - stage: DeployDev
+    displayName: '🚀 Deploy to DEV (AWS)'
+    jobs:
+      - deployment: TerraformApply
+        displayName: 'Terraform Apply — DEV'
+        environment: 'datalake-dev'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: AzureCLI@2
+                  displayName: 'Download Artifact from Azure Storage'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      mkdir -p $(Agent.TempDirectory)/tf-artifact
+                      az storage blob download-batch \
+                        --account-name $(artifactStorageAccount) \
+                        --source $(artifactContainer) \
+                        --destination $(Agent.TempDirectory)/tf-artifact \
+                        --pattern "artifacts/datalake/$BUILD_VERSION/*" \
+                        --auth-mode login
+
+                - task: AmazonWebServices.aws-vsts-tools.AWSShellScript.AWSShellScript@1
+                  displayName: 'Terraform Init + Apply — DEV'
+                  inputs:
+                    awsCredentials: $(awsServiceConnection)
+                    regionName: 'us-east-1'
+                    scriptType: inline
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      TF_DIR="$(Agent.TempDirectory)/tf-artifact/artifacts/datalake/$BUILD_VERSION/terraform"
+                      cd "$TF_DIR"
+
+                      # Init with Azure backend (state on Azure Storage)
+                      # AWS credentials from service connection
+                      export ARM_ACCESS_KEY=$(az storage account keys list \
+                        --account-name $(tfStateStorageAccount) \
+                        --query "[0].value" -o tsv 2>/dev/null || echo "")
+
+                      terraform init \
+                        -backend-config="resource_group_name=rg-terraform-state" \
+                        -backend-config="storage_account_name=$(tfStateStorageAccount)" \
+                        -backend-config="container_name=$(tfStateContainer)" \
+                        -backend-config="key=aws-open-datalake-dev.tfstate"
+
+                      terraform apply \
+                        -var-file="environments/dev.tfvars" \
+                        -auto-approve \
+                        -input=false
+
+                      echo "✅ DEV deployment complete"
+
+  # ──────────────────────────────────────────────
+  # Stage 2 — Deploy to STAGING (AWS)
+  # ──────────────────────────────────────────────
+  - stage: DeployStaging
+    displayName: '🟡 Deploy to STAGING (AWS)'
+    dependsOn: DeployDev
+    jobs:
+      - deployment: TerraformApply
+        displayName: 'Terraform Apply — STAGING'
+        environment: 'datalake-staging'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: AzureCLI@2
+                  displayName: 'Download Artifact'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      mkdir -p $(Agent.TempDirectory)/tf-artifact
+                      az storage blob download-batch \
+                        --account-name $(artifactStorageAccount) \
+                        --source $(artifactContainer) \
+                        --destination $(Agent.TempDirectory)/tf-artifact \
+                        --pattern "artifacts/datalake/$BUILD_VERSION/*" \
+                        --auth-mode login
+
+                - task: AmazonWebServices.aws-vsts-tools.AWSShellScript.AWSShellScript@1
+                  displayName: 'Terraform Apply — STAGING'
+                  inputs:
+                    awsCredentials: $(awsServiceConnection)
+                    regionName: 'us-east-1'
+                    scriptType: inline
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      cd "$(Agent.TempDirectory)/tf-artifact/artifacts/datalake/$BUILD_VERSION/terraform"
+                      terraform init -backend-config="key=aws-open-datalake-staging.tfstate"
+                      terraform apply -var-file="environments/staging.tfvars" -auto-approve -input=false
+                      echo "✅ STAGING deployment complete"
+
+  # ──────────────────────────────────────────────
+  # Stage 3 — Deploy to PROD (Manual Approval)
+  # ──────────────────────────────────────────────
+  - stage: DeployProd
+    displayName: '🟢 Deploy to PRODUCTION (AWS)'
+    dependsOn: DeployStaging
+    jobs:
+      - deployment: TerraformApply
+        displayName: 'Terraform Apply — PROD'
+        environment: 'datalake-prod'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: AzureCLI@2
+                  displayName: 'Download Artifact'
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      mkdir -p $(Agent.TempDirectory)/tf-artifact
+                      az storage blob download-batch \
+                        --account-name $(artifactStorageAccount) \
+                        --source $(artifactContainer) \
+                        --destination $(Agent.TempDirectory)/tf-artifact \
+                        --pattern "artifacts/datalake/$BUILD_VERSION/*" \
+                        --auth-mode login
+
+                - task: AmazonWebServices.aws-vsts-tools.AWSShellScript.AWSShellScript@1
+                  displayName: 'Terraform Plan + Apply — PROD'
+                  inputs:
+                    awsCredentials: $(awsServiceConnection)
+                    regionName: 'us-east-1'
+                    scriptType: inline
+                    inlineScript: |
+                      BUILD_VERSION=$(resources.pipeline.ciBuild.runName)
+                      cd "$(Agent.TempDirectory)/tf-artifact/artifacts/datalake/$BUILD_VERSION/terraform"
+                      terraform init -backend-config="key=aws-open-datalake-prod.tfstate"
+                      terraform plan -var-file="environments/prod.tfvars" -input=false -out=prod.tfplan
+                      terraform apply -auto-approve -input=false prod.tfplan
+                      echo "✅ PRODUCTION deployment complete"
+                      terraform output -json

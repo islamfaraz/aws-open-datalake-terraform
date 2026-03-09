@@ -1,0 +1,139 @@
+# =============================================================================
+# CI Pipeline — AWS Environmental Data Lake (Terraform)
+# Validates TF, uploads artifact to Azure Storage
+# TF State on Azure Storage, deploys to AWS
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - infra/**
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  - name: azureServiceConnection
+    value: 'AzureServiceConnection'
+  - name: awsServiceConnection
+    value: 'AWSServiceConnection'
+  - name: artifactStorageAccount
+    value: 'stdatalakeartifacts'
+  - name: artifactContainer
+    value: 'tf-artifacts'
+  - name: tfStateStorageAccount
+    value: 'stterraformstate'
+  - name: tfStateContainer
+    value: 'tfstate'
+  - name: tfStateKey
+    value: 'aws-open-datalake.tfstate'
+  - name: terraformVersion
+    value: '1.7.0'
+  - name: buildVersion
+    value: '$(Build.BuildNumber)'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+  # ──────────────────────────────────────────────
+  # Stage 1 — Validate
+  # ──────────────────────────────────────────────
+  - stage: Validate
+    displayName: '🔍 Validate Terraform'
+    jobs:
+      - job: ValidateTF
+        displayName: 'Format, Init, Validate, Plan'
+        steps:
+          - checkout: self
+            fetchDepth: 1
+
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - script: |
+              cd infra
+              terraform fmt -check -recursive
+            displayName: 'Format Check'
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Init (Azure Backend + AWS Provider)'
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                cd infra
+                terraform init \
+                  -backend-config="resource_group_name=rg-terraform-state" \
+                  -backend-config="storage_account_name=$(tfStateStorageAccount)" \
+                  -backend-config="container_name=$(tfStateContainer)" \
+                  -backend-config="key=$(tfStateKey)"
+
+          - task: AmazonWebServices.aws-vsts-tools.AWSShellScript.AWSShellScript@1
+            displayName: 'Terraform Validate & Plan — DEV'
+            inputs:
+              awsCredentials: $(awsServiceConnection)
+              regionName: 'us-east-1'
+              scriptType: inline
+              inlineScript: |
+                cd infra
+                terraform validate
+                terraform plan -var-file="environments/dev.tfvars" -input=false
+
+  # ──────────────────────────────────────────────
+  # Stage 2 — Build & Upload Artifact
+  # ──────────────────────────────────────────────
+  - stage: Build
+    displayName: '📦 Build & Upload Artifact'
+    dependsOn: Validate
+    jobs:
+      - job: BuildArtifact
+        steps:
+          - checkout: self
+            fetchDepth: 1
+
+          - script: |
+              mkdir -p $(Build.ArtifactStagingDirectory)/terraform
+              cp -r infra/* $(Build.ArtifactStagingDirectory)/terraform/
+
+              cat > $(Build.ArtifactStagingDirectory)/manifest.json << EOF
+              {
+                "project": "aws-open-datalake",
+                "iac": "terraform",
+                "targetCloud": "aws",
+                "version": "$(buildVersion)",
+                "buildId": "$(Build.BuildId)",
+                "sourceCommit": "$(Build.SourceVersion)",
+                "buildDate": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              }
+              EOF
+            displayName: 'Package Terraform'
+
+          - task: PublishPipelineArtifact@1
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)
+              artifactName: 'tf-datalake-$(buildVersion)'
+
+          - task: AzureCLI@2
+            displayName: 'Upload to Azure Storage'
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                az storage blob upload-batch \
+                  --account-name $(artifactStorageAccount) \
+                  --destination $(artifactContainer) \
+                  --destination-path "artifacts/datalake/$(buildVersion)" \
+                  --source $(Build.ArtifactStagingDirectory) \
+                  --auth-mode login \
+                  --overwrite
+                echo "✅ Artifact uploaded"
