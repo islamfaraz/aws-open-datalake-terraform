@@ -32,7 +32,6 @@ module "athena_query" {
   name_prefix          = local.name_prefix
   environment          = var.environment
   results_bucket_name  = module.data_lake_storage.results_bucket_name
-  results_bucket_arn   = module.data_lake_storage.results_bucket_arn
   glue_database_name   = module.glue_catalog.database_name
 }
 
@@ -50,7 +49,6 @@ module "kinesis_firehose" {
 module "iot_core" {
   source             = "./modules/iot"
   name_prefix        = local.name_prefix
-  environment        = var.environment
   kinesis_stream_arn = module.kinesis_stream.stream_arn
 }
 

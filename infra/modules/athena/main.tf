@@ -5,7 +5,6 @@
 variable "name_prefix"          { type = string }
 variable "environment"          { type = string }
 variable "results_bucket_name"  { type = string }
-variable "results_bucket_arn"   { type = string }
 variable "glue_database_name"   { type = string }
 
 resource "aws_athena_workgroup" "main" {

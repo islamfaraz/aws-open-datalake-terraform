@@ -4,7 +4,6 @@
 # =============================================
 
 variable "name_prefix"        { type = string }
-variable "environment"        { type = string }
 variable "kinesis_stream_arn" { type = string }
 
 data "aws_iot_endpoint" "main" {
