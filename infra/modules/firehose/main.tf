@@ -58,7 +58,11 @@ resource "aws_iam_role_policy" "firehose_policy" {
           "glue:GetTableVersion",
           "glue:GetTableVersions"
         ]
-        Resource = "*"
+        Resource = [
+          "arn:aws:glue:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:catalog",
+          "arn:aws:glue:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:database/*",
+          "arn:aws:glue:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:table/*/*"
+        ]
       },
       {
         Effect   = "Allow"

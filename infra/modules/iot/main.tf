@@ -11,6 +11,9 @@ data "aws_iot_endpoint" "main" {
   endpoint_type = "iot:Data-ATS"
 }
 
+data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
+
 # ── IoT Policy — Device permissions ──
 resource "aws_iot_policy" "sensor_policy" {
   name = "${var.name_prefix}-sensor-policy"
@@ -21,12 +24,12 @@ resource "aws_iot_policy" "sensor_policy" {
       {
         Effect   = "Allow"
         Action   = ["iot:Connect"]
-        Resource = ["arn:aws:iot:*:*:client/$${iot:Connection.Thing.ThingName}"]
+        Resource = ["arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:client/$${iot:Connection.Thing.ThingName}"]
       },
       {
         Effect   = "Allow"
         Action   = ["iot:Publish"]
-        Resource = ["arn:aws:iot:*:*:topic/sensors/+/data"]
+        Resource = ["arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:topic/sensors/+/data"]
       }
     ]
   })
@@ -66,6 +69,11 @@ resource "aws_iam_role_policy" "iot_kinesis_policy" {
       Effect   = "Allow"
       Action   = ["kinesis:PutRecord", "kinesis:PutRecords"]
       Resource = var.kinesis_stream_arn
+    },
+    {
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "arn:aws:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:/aws/iot/*"
     }]
   })
 }
